@@ -47,3 +47,4 @@ This project is developed with AI coding agents alongside humans. If you use one
 - Treat its solver output like anyone else's: golden tests, OKLab-MSE delta against the png2c64 baseline, and a VICE load before merge.
 
 No private prompts, skills or MCP servers are required to work on Convert64.
+
