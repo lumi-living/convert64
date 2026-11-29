@@ -2,8 +2,18 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # main only builds when the dependencies or the toolchain change: branch protection
+  # requires a PR to be up to date and green, so main's tree has been tested already.
+  # These runs refresh the dependency caches every PR restores (only main saves them).
   push:
     branches: [main]
+    paths:
+      - Cargo.lock
+      - "**/Cargo.toml"
+      - rust-toolchain.toml
+      - .github/workflows/ci.yml
+      - .github/scripts/**
   workflow_dispatch:
 
 concurrency:
@@ -12,14 +22,22 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
+  # Tests build at opt-level 1 without debug info: the suite runs about 5× faster for a
+  # few seconds more compile, and the parity and golden numbers are identical to
+  # opt-level 0 (Rust does no fast-math). Overflow checks and debug assertions stay on.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 1
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   # The job name and matrix key are fixed: branch protection on main requires
   # the contexts "rust (ubuntu-latest)", "rust (macos-latest)" and
-  # "rust (windows-latest)". Renaming them breaks merging.
+  # "rust (windows-latest)". Renaming them breaks merging. The jobs always run, so the
+  # checks always report; a docs-only change or a draft skips the steps after
+  # `needs-build` and passes in seconds.
   rust:
     name: rust (${{ matrix.os }})
     strategy:
@@ -27,55 +45,105 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      # The token only here: no build script or test ever sees it.
+      - name: needs-build
+        id: changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/needs-build.sh
       # Installs exactly what rust-toolchain.toml pins (channel, components, targets).
       - name: Install pinned toolchain
+        if: steps.changes.outputs.code == 'true'
         run: rustup toolchain install
+      # Only main saves: a PR's cache is visible to that PR alone and would push main's
+      # out of the repository's 10 GB.
       - uses: Swatinem/rust-cache@v2.9.2
+        if: steps.changes.outputs.code == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
+        if: steps.changes.outputs.code == 'true'
         run: cargo fmt --all --check
+      # --all-targets lints the tests and benches too (#329).
       - name: cargo clippy
-        run: cargo clippy --workspace -- -D warnings
+        if: steps.changes.outputs.code == 'true'
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # The app theme is generated from design/tokens.json (#195); fail if the
       # committed crates/convert64-app/src/theme/generated.rs is stale.
       - name: cargo xtask tokens --check
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: cargo xtask tokens --check
       # The parity tests run in their own steps below, so their reports show.
       - name: cargo test
+        if: steps.changes.outputs.code == 'true'
         run: cargo test --workspace -- --skip png2c64_parity --skip png2amiga_parity
+      # #329: the core's sequential path, the one the browser build runs. `cargo test
+      # --workspace` builds one core with the CLI's and MCP server's `parallel` (rayon)
+      # turned on; the core alone builds without it. Its parity tests already run alone
+      # in the parity steps below.
+      - name: cargo test core (no parallel)
+        if: steps.changes.outputs.code == 'true' && runner.os == 'Linux'
+        run: cargo test -p convert64-core -- --skip png2c64_parity --skip png2amiga_parity
       # The standing bar of #181: the reference solver against png2c64's renders,
       # >= 99 % identical per method id and input; prints every percentage.
       - name: png2c64 parity
+        if: steps.changes.outputs.code == 'true'
         run: |
           cargo test -p convert64-core --test png2c64_parity -- --nocapture
           cargo test -p convert64-cli --test png2c64_convert -- --nocapture
       # ADR-014 §2: the png2amiga port (a comparison solver) against png2amiga's committed
       # renders, a test of the port, not of quality. Nothing builds png2amiga here.
       - name: png2amiga parity
+        if: steps.changes.outputs.code == 'true'
         run: |
           cargo test -p convert64-core --test png2amiga_parity -- --nocapture
           cargo test -p convert64-cli --test png2amiga_convert -- --nocapture
       # The No Glory title screen builds from make with the CLI alone (#167); `cargo
       # test` has just built target/debug/convert64. Windows runners have no make.
       - name: make check (examples/no-glory)
-        if: runner.os != 'Windows'
+        if: steps.changes.outputs.code == 'true' && runner.os != 'Windows'
         run: make -C examples/no-glory CONVERT64="$GITHUB_WORKSPACE/target/debug/convert64" check
 
   # Fixed name: branch protection on main requires the "wasm" context.
   wasm:
     name: wasm
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TRUNK_VERSION: v0.21.14
     steps:
       - uses: actions/checkout@v7
+      # The token only here: no build script or test ever sees it.
+      - name: needs-build
+        id: changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/needs-build.sh
       # rust-toolchain.toml already lists the wasm32-unknown-unknown target.
       - name: Install pinned toolchain
+        if: steps.changes.outputs.code == 'true'
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.2
+        if: steps.changes.outputs.code == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install trunk
+        if: steps.changes.outputs.code == 'true'
         run: |
           curl -sSfL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
             | tar -xzf - -C "$HOME/.cargo/bin" trunk
@@ -83,10 +151,12 @@ jobs:
       # Default features only: fails if the core gains a dependency that does
       # not build for wasm32 outside the `parallel` feature.
       - name: cargo check core (wasm32)
+        if: steps.changes.outputs.code == 'true'
         run: cargo check -p convert64-core --target wasm32-unknown-unknown
       # The app loads projects through convert64-project (#192); neither may
       # pull the core's `parallel` feature (rayon) into the web build.
       - name: no rayon in the wasm app
+        if: steps.changes.outputs.code == 'true'
         run: |
           cargo tree -p convert64-app --target wasm32-unknown-unknown -e features > app-tree.txt
           if grep -E 'rayon|feature "parallel"' app-tree.txt; then
@@ -94,10 +164,15 @@ jobs:
             exit 1
           fi
       - name: trunk build --release
+        if: steps.changes.outputs.code == 'true'
         working-directory: crates/convert64-app
         run: trunk build --release
+      # The web build as an artifact for main and manual runs only; PRs build it as a
+      # check. The Pages workflow builds its own.
       - uses: actions/upload-artifact@v7.0.2
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'pull_request'
         with:
           name: convert64-web
           path: crates/convert64-app/dist/
           if-no-files-found: error
+          retention-days: 7

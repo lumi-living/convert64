@@ -1,31 +1,25 @@
 version: 2
+# Monthly, grouped: each ecosystem opens at most a couple of PRs a month, and every
+# PR runs the full CI matrix. The npm entry is gone: the repository has no package.json
+# (#329). egui's crates move together, so their updates come as one PR.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
+    open-pull-requests-limit: 3
     groups:
+      egui:
+        patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
       cargo-minor-patch:
-        update-types: ["minor", "patch"]
-    labels: ["enhancement"]
-
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    groups:
-      npm-minor-patch:
         update-types: ["minor", "patch"]
     labels: ["enhancement"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
+      actions:
+        patterns: ["*"]
     labels: ["enhancement"]
