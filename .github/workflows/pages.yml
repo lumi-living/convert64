@@ -35,7 +35,7 @@ jobs:
       # rust-toolchain.toml already lists the wasm32-unknown-unknown target.
       - name: Install pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: pages
       - name: Install trunk
@@ -49,7 +49,7 @@ jobs:
       - name: trunk build --release
         working-directory: crates/convert64-app
         run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
-      - uses: actions/upload-pages-artifact@v5.0.0
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: crates/convert64-app/dist/
 
